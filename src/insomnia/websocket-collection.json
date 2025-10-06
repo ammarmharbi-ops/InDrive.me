@@ -1,0 +1,55 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "__export_date": "2024-01-01T00:00:00.000Z",
+  "__export_source": "InDrive.me realtime sockets",
+  "resources": [
+    {
+      "_id": "wrk_socket",
+      "parentId": null,
+      "_type": "workspace",
+      "name": "InDrive Live Offers",
+      "scope": "collection"
+    },
+    {
+      "_id": "req_socket",
+      "parentId": "wrk_socket",
+      "_type": "request",
+      "name": "Socket.io",
+      "method": "GET",
+      "url": "ws://localhost:3000/socket.io/?EIO=4&transport=websocket",
+      "body": {
+        "mimeType": "application/json",
+        "text": "{}"
+      },
+      "parameters": [],
+      "headers": [
+        {
+          "name": "Authorization",
+          "value": "Bearer {{ jwt }}"
+        }
+      ],
+      "authentication": {},
+      "metaSortKey": -1711320688813,
+      "settingStoreCookies": true,
+      "settingSendCookies": true,
+      "settingDisableRenderRequestBody": false,
+      "settingEncodeUrl": true,
+      "settingRebuildPath": true,
+      "settingFollowRedirects": "global"
+    },
+    {
+      "_id": "env_socket",
+      "parentId": "wrk_socket",
+      "_type": "environment",
+      "name": "Base Environment",
+      "data": {
+        "jwt": "<JWT>"
+      },
+      "dataPropertyOrder": null,
+      "color": null,
+      "isPrivate": false,
+      "metaSortKey": 0
+    }
+  ]
+}

@@ -1,0 +1,878 @@
+README.md
+diff --git a/README.md b/README.md
+index 189c899ef4015c02ca053211bb9a34c5a43255de..3f3702b34bb2beb60545f31278ae508097a59573 100644
+--- a/README.md
++++ b/README.md
+@@ -1,2 +1,6 @@
+ # InDrive.me
+ InDrive.me project
++
++## Realtime sockets
++
++Set `SOCKET_ORIGINS` to a comma separated list of allowed origins (defaults to `*`). Start the server normally (`node server.js` or existing start script). Clients should connect via Socket.io using a JWT token in `auth.token` or `Authorization: Bearer <token>` header. Use `scripts/dev/socket-test.js` with `SOCKET_TOKEN="<JWT>" node scripts/dev/socket-test.js` to inspect events locally.
+
+-------============
+insomnia/websocket-collection.json
+diff --git a//dev/null b/insomnia/websocket-collection.json
+index 0000000000000000000000000000000000000000..f6e80f92fe625475efdfff1077f45b5333db91d9 100644
+--- a//dev/null
++++ b/insomnia/websocket-collection.json
+@@ -0,0 +1,55 @@
++{
++  "_type": "export",
++  "__export_format": 4,
++  "__export_date": "2024-01-01T00:00:00.000Z",
++  "__export_source": "InDrive.me realtime sockets",
++  "resources": [
++    {
++      "_id": "wrk_socket",
++      "parentId": null,
++      "_type": "workspace",
++      "name": "InDrive Live Offers",
++      "scope": "collection"
++    },
++    {
++      "_id": "req_socket",
++      "parentId": "wrk_socket",
++      "_type": "request",
++      "name": "Socket.io",
++      "method": "GET",
++      "url": "ws://localhost:3000/socket.io/?EIO=4&transport=websocket",
++      "body": {
++        "mimeType": "application/json",
++        "text": "{}"
++      },
++      "parameters": [],
++      "headers": [
++        {
++          "name": "Authorization",
++          "value": "Bearer {{ jwt }}"
++        }
++      ],
++      "authentication": {},
++      "metaSortKey": -1711320688813,
++      "settingStoreCookies": true,
++      "settingSendCookies": true,
++      "settingDisableRenderRequestBody": false,
++      "settingEncodeUrl": true,
++      "settingRebuildPath": true,
++      "settingFollowRedirects": "global"
++    },
++    {
++      "_id": "env_socket",
++      "parentId": "wrk_socket",
++      "_type": "environment",
++      "name": "Base Environment",
++      "data": {
++        "jwt": "<JWT>"
++      },
++      "dataPropertyOrder": null,
++      "color": null,
++      "isPrivate": false,
++      "metaSortKey": 0
++    }
++  ]
++}
+
+
+=========================
+realtime/presence.handlers.js
+diff --git a//dev/null b/realtime/presence.handlers.js
+index 0000000000000000000000000000000000000000..3d42347c8f0ac9cf6e94d7d042e9d3eef48c935c 100644
+--- a//dev/null
++++ b/realtime/presence.handlers.js
+@@ -0,0 +1,175 @@
++const driversPresence = new Map();
++
++const BROADCAST_INTERVAL_MS = 2000;
++
++function ensureDriver(socket) {
++  if (socket.user?.role !== 'driver') {
++    throw new Error('Driver role required');
++  }
++}
++
++function parseLocation(payload = {}) {
++  const lat = Number(payload.lat ?? payload.latitude);
++  const lng = Number(payload.lng ?? payload.longitude);
++  const countryId = payload.country_id ?? payload.countryId;
++
++  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
++    throw new Error('Invalid coordinates');
++  }
++
++  if (!countryId) {
++    throw new Error('country_id is required');
++  }
++
++  return {
++    lat,
++    lng,
++    country_id: Number(countryId),
++  };
++}
++
++function emitPresence(io, presence) {
++  const payload = {
++    driver_id: presence.driver_id,
++    lat: presence.lat,
++    lng: presence.lng,
++    country_id: presence.country_id,
++    ts: presence.ts,
++  };
++
++  io.to(`country:${presence.country_id}`).emit('driver:presence', payload);
++}
++
++export function getActiveDriversByCountry(countryId) {
++  const id = Number(countryId);
++  const results = [];
++
++  for (const [driverId, presence] of driversPresence.entries()) {
++    if (presence.country_id === id) {
++      results.push({
++        driver_id: driverId,
++        lat: presence.lat,
++        lng: presence.lng,
++        country_id: presence.country_id,
++        ts: presence.ts,
++      });
++    }
++  }
++
++  return results;
++}
++
++export function registerPresenceHandlers(io, socket) {
++  socket.on('driver:online', async (payload = {}, ack) => {
++    try {
++      ensureDriver(socket);
++      const location = parseLocation(payload);
++
++      const presence = {
++        driver_id: socket.user.id,
++        lat: location.lat,
++        lng: location.lng,
++        country_id: location.country_id,
++        ts: Date.now(),
++        lastBroadcast: 0,
++      };
++
++      const previous = driversPresence.get(socket.user.id);
++      if (previous?.country_id && previous.country_id !== presence.country_id) {
++        socket.leave(`country:${previous.country_id}`);
++      }
++
++      driversPresence.set(socket.user.id, presence);
++      socket.data.presence = presence;
++      socket.join(`country:${presence.country_id}`);
++      socket.data.countryRoom = `country:${presence.country_id}`;
++
++      emitPresence(io, presence);
++
++      if (typeof ack === 'function') {
++        ack({ success: true, presence });
++      }
++    } catch (error) {
++      if (typeof ack === 'function') {
++        ack({ error: error.message });
++      } else {
++        socket.emit('error', { message: error.message });
++      }
++    }
++  });
++
++  socket.on('driver:location:update', async (payload = {}, ack) => {
++    try {
++      ensureDriver(socket);
++      const presence = driversPresence.get(socket.user.id);
++      if (!presence) {
++        throw new Error('Driver is not online');
++      }
++
++      if (payload.country_id && Number(payload.country_id) !== presence.country_id) {
++        socket.leave(`country:${presence.country_id}`);
++        presence.country_id = Number(payload.country_id);
++        socket.join(`country:${presence.country_id}`);
++        socket.data.countryRoom = `country:${presence.country_id}`;
++      }
++
++      if (payload.lat ?? payload.latitude) {
++        presence.lat = Number(payload.lat ?? payload.latitude);
++      }
++      if (payload.lng ?? payload.longitude) {
++        presence.lng = Number(payload.lng ?? payload.longitude);
++      }
++
++      presence.ts = Date.now();
++
++      const rideId = payload.ride_request_id ?? payload.rideId;
++      if (rideId) {
++        const rideRoom = `ride:${rideId}`;
++        socket.join(rideRoom);
++        const now = Date.now();
++        if (now - (presence.lastBroadcast ?? 0) >= BROADCAST_INTERVAL_MS) {
++          presence.lastBroadcast = now;
++          io.to(rideRoom).emit('driver:location', {
++            driver_id: socket.user.id,
++            ride_request_id: Number(rideId),
++            lat: presence.lat,
++            lng: presence.lng,
++            ts: presence.ts,
++          });
++        }
++      }
++
++      driversPresence.set(socket.user.id, presence);
++
++      if (typeof ack === 'function') {
++        ack({ success: true, presence });
++      }
++    } catch (error) {
++      if (typeof ack === 'function') {
++        ack({ error: error.message });
++      } else {
++        socket.emit('error', { message: error.message });
++      }
++    }
++  });
++
++  socket.on('disconnect', () => {
++    if (socket.user?.role !== 'driver') {
++      return;
++    }
++
++    const presence = driversPresence.get(socket.user.id);
++    if (!presence) {
++      return;
++    }
++
++    driversPresence.delete(socket.user.id);
++    io.to(`country:${presence.country_id}`).emit('driver:offline', {
++      driver_id: socket.user.id,
++      country_id: presence.country_id,
++      ts: Date.now(),
++    });
++  });
++}
++
++export default registerPresenceHandlers;
+
+================
+realtime/ride-offer.handlers.js
+diff --git a//dev/null b/realtime/ride-offer.handlers.js
+index 0000000000000000000000000000000000000000..dec094b5e6dd62ead3a3f820d5e7b9103d2ad476 100644
+--- a//dev/null
++++ b/realtime/ride-offer.handlers.js
+@@ -0,0 +1,268 @@
++import { getActiveDriversByCountry } from './presence.handlers.js';
++import { haversineKm } from '../utils/geo.js';
++
++let ioRef = null;
++let hooksAttached = false;
++let modelsCachePromise;
++
++async function loadModels() {
++  if (!modelsCachePromise) {
++    modelsCachePromise = import('../models/index.js').then((imported) => {
++      const container = imported.default ?? imported;
++      return {
++        RideRequest: container.RideRequest ?? container.models?.RideRequest,
++        Offer: container.Offer ?? container.models?.Offer,
++        Trip: container.Trip ?? container.models?.Trip,
++        Country: container.Country ?? container.models?.Country,
++      };
++    });
++  }
++
++  return modelsCachePromise;
++}
++
++export function setRideOfferIO(io) {
++  ioRef = io;
++}
++
++export function registerRideOfferHandlers(io, socket) {
++  socket.on('offer:create', async (payload = {}, ack) => {
++    try {
++      if (socket.user?.role !== 'driver') {
++        throw new Error('Driver role required to create offers');
++      }
++
++      const { Offer, RideRequest } = await loadModels();
++      if (!Offer || !RideRequest) {
++        throw new Error('Ride offer models are not available');
++      }
++
++      const rideRequestId = Number(payload.ride_request_id ?? payload.rideRequestId);
++      if (!rideRequestId) {
++        throw new Error('ride_request_id is required');
++      }
++
++      const ride = await RideRequest.findByPk(rideRequestId);
++      if (!ride) {
++        throw new Error('Ride request not found');
++      }
++
++      if (ride.status && ride.status !== 'open') {
++        throw new Error('Ride request is not open for offers');
++      }
++
++      if (ride.expires_at && new Date(ride.expires_at) < new Date()) {
++        throw new Error('Ride request has expired');
++      }
++
++      const offerPayload = {
++        ride_request_id: rideRequestId,
++        driver_id: socket.user.id,
++        amount: payload.amount,
++        notes: payload.notes ?? payload.message ?? null,
++        status: 'pending',
++      };
++
++      const offer = await Offer.create(offerPayload);
++      const offerJson = offer.toJSON ? offer.toJSON() : { ...offerPayload, id: offer.id };
++
++      if (ride.rider_id) {
++        io.to(`rider:${ride.rider_id}`).emit('offer:new', offerJson);
++      }
++
++      socket.join(`ride:${rideRequestId}`);
++
++      if (typeof ack === 'function') {
++        ack({ success: true, offer: offerJson });
++      }
++    } catch (error) {
++      if (typeof ack === 'function') {
++        ack({ error: error.message });
++      } else {
++        socket.emit('error', { message: error.message });
++      }
++    }
++  });
++}
++
++function resolveGeofenceRadius(ride, country) {
++  const rideRadius = Number(ride?.geofence_km ?? ride?.geofence_radius_km ?? ride?.radius_km);
++  if (Number.isFinite(rideRadius) && rideRadius > 0) {
++    return rideRadius;
++  }
++
++  const countryRadius = Number(
++    country?.driver_geofence_km ??
++      country?.ride_geofence_km ??
++      country?.geofence_km ??
++      country?.geofence_radius_km,
++  );
++  if (Number.isFinite(countryRadius) && countryRadius > 0) {
++    return countryRadius;
++  }
++
++  return 10;
++}
++
++export async function broadcastRideRequest(rideInstance) {
++  if (!ioRef || !rideInstance) {
++    return;
++  }
++
++  const { Country } = await loadModels();
++  let country = null;
++  if (Country && rideInstance.country_id) {
++    try {
++      country = await Country.findByPk(rideInstance.country_id);
++    } catch (error) {
++      country = null;
++    }
++  }
++
++  const ride = rideInstance.toJSON ? rideInstance.toJSON() : rideInstance;
++  const geofenceKm = resolveGeofenceRadius(ride, country);
++
++  const activeDrivers = getActiveDriversByCountry(ride.country_id);
++  const eligibleRooms = [];
++
++  for (const driver of activeDrivers) {
++    if (
++      !Number.isFinite(Number(driver.lat)) ||
++      !Number.isFinite(Number(driver.lng)) ||
++      !Number.isFinite(Number(ride.pickup_lat)) ||
++      !Number.isFinite(Number(ride.pickup_lng))
++    ) {
++      continue;
++    }
++
++    const distance = haversineKm(
++      Number(ride.pickup_lat),
++      Number(ride.pickup_lng),
++      Number(driver.lat),
++      Number(driver.lng),
++    );
++
++    if (distance <= geofenceKm) {
++      eligibleRooms.push(`driver:${driver.driver_id}`);
++    }
++  }
++
++  if (eligibleRooms.length === 0) {
++    return;
++  }
++
++  ioRef.to(eligibleRooms).emit('ride:new', ride);
++}
++
++async function emitOfferAccepted(offerInstance) {
++  if (!ioRef || !offerInstance) {
++    return;
++  }
++
++  const { Trip, RideRequest } = await loadModels();
++  const offer = offerInstance.toJSON ? offerInstance.toJSON() : offerInstance;
++
++  let trip = null;
++  if (typeof offerInstance.getTrip === 'function') {
++    trip = await offerInstance.getTrip();
++  }
++  if (!trip && Trip) {
++    trip = await Trip.findOne({ where: { offer_id: offer.id } });
++  }
++
++  let ride = null;
++  if (typeof offerInstance.getRideRequest === 'function') {
++    ride = await offerInstance.getRideRequest();
++  }
++  if (!ride && RideRequest) {
++    ride = await RideRequest.findByPk(offer.ride_request_id);
++  }
++
++  const tripJson = trip?.toJSON ? trip.toJSON() : trip;
++  const rideJson = ride?.toJSON ? ride.toJSON() : ride;
++
++  if (offer.driver_id) {
++    ioRef.to(`driver:${offer.driver_id}`).emit('offer:accepted', {
++      offer_id: offer.id,
++      trip_id: tripJson?.id ?? trip?.id ?? null,
++    });
++  }
++
++  if (rideJson?.id) {
++    ioRef.to(`ride:${rideJson.id}`).emit('offer:closed', {
++      ride_request_id: rideJson.id,
++      offer_id: offer.id,
++    });
++  }
++
++  if (rideJson?.country_id) {
++    ioRef.to(`country:${rideJson.country_id}`).emit('offer:closed', {
++      ride_request_id: rideJson.id,
++      offer_id: offer.id,
++    });
++  }
++}
++
++export function attachRideHooks() {
++  if (hooksAttached) {
++    return;
++  }
++
++  hooksAttached = true;
++
++  loadModels()
++    .then(({ RideRequest, Offer }) => {
++      if (RideRequest?.addHook) {
++        RideRequest.addHook('afterCreate', async (ride) => {
++          try {
++            await broadcastRideRequest(ride);
++          } catch (error) {
++            // eslint-disable-next-line no-console
++            console.error('Failed to broadcast ride request', error);
++          }
++        });
++      }
++
++      if (Offer?.addHook) {
++        Offer.addHook('afterUpdate', async (offer) => {
++          try {
++            const hasChanged =
++              typeof offer.changed === 'function'
++                ? offer.changed('status')
++                : (offer._previousDataValues?.status ?? offer.previous?.('status')) !==
++                  (offer.status ?? offer.get?.('status'));
++
++            if (!hasChanged) {
++              return;
++            }
++
++            const status = offer.status ?? offer.get?.('status');
++            if (status === 'accepted') {
++              await emitOfferAccepted(offer);
++              return;
++            }
++
++            if (status && ['cancelled', 'declined'].includes(status)) {
++              const rideId = offer.ride_request_id ?? offer.get?.('ride_request_id');
++              if (rideId && ioRef) {
++                ioRef.to(`ride:${rideId}`).emit('offer:closed', {
++                  ride_request_id: rideId,
++                  offer_id: offer.id ?? offer.get?.('id'),
++                  status,
++                });
++              }
++            }
++          } catch (error) {
++            // eslint-disable-next-line no-console
++            console.error('Failed to emit offer update', error);
++          }
++        });
++      }
++    })
++    .catch((error) => {
++      // eslint-disable-next-line no-console
++      console.error('Failed to attach ride hooks', error);
++    });
++}
++
++export default registerRideOfferHandlers;
+
+==========================
+realtime/socket.js
+diff --git a//dev/null b/realtime/socket.js
+index 0000000000000000000000000000000000000000..7f3cf1a82a7686c0004c0b644bdcfce2c4b76fa0 100644
+--- a//dev/null
++++ b/realtime/socket.js
+@@ -0,0 +1,87 @@
++import { Server as SocketIOServer } from 'socket.io';
++import jwt from 'jsonwebtoken';
++
++import { registerPresenceHandlers } from './presence.handlers.js';
++import {
++  registerRideOfferHandlers,
++  setRideOfferIO,
++} from './ride-offer.handlers.js';
++import { registerTripHandlers } from './trip.handlers.js';
++
++const DEFAULT_ORIGINS = ['*'];
++
++function extractToken(handshake) {
++  const authToken = handshake?.auth?.token;
++  if (authToken) {
++    return authToken;
++  }
++
++  const header = handshake?.headers?.authorization || handshake?.headers?.Authorization;
++  if (!header) {
++    return null;
++  }
++
++  const [scheme, token] = header.split(' ');
++  if (scheme && scheme.toLowerCase() === 'bearer' && token) {
++    return token.trim();
++  }
++
++  return null;
++}
++
++export function initSocket({ server, jwtSecret }) {
++  const corsOrigins = process.env.SOCKET_ORIGINS
++    ? process.env.SOCKET_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)
++    : DEFAULT_ORIGINS;
++
++  const io = new SocketIOServer(server, {
++    cors: {
++      origin: corsOrigins,
++    },
++  });
++
++  setRideOfferIO(io);
++
++  io.use(async (socket, next) => {
++    try {
++      const token = extractToken(socket.handshake);
++      if (!token) {
++        return next(new Error('Authentication token missing'));
++      }
++
++      const decoded = jwt.verify(token, jwtSecret);
++      if (!decoded?.id || !decoded?.role) {
++        return next(new Error('Invalid authentication payload'));
++      }
++
++      socket.user = {
++        id: decoded.id,
++        role: decoded.role,
++      };
++
++      return next();
++    } catch (error) {
++      return next(new Error('Unauthorized'));
++    }
++  });
++
++  io.on('connection', (socket) => {
++    const { id, role } = socket.user;
++
++    if (role === 'driver') {
++      socket.join(`driver:${id}`);
++    } else if (role === 'rider') {
++      socket.join(`rider:${id}`);
++    }
++
++    registerPresenceHandlers(io, socket);
++    registerRideOfferHandlers(io, socket);
++    registerTripHandlers(io, socket);
++
++    socket.emit('socket:ready', { id, role });
++  });
++
++  return io;
++}
++
++export default initSocket;
+
+====================================
+realtime/trip.handlers.js
+diff --git a//dev/null b/realtime/trip.handlers.js
+index 0000000000000000000000000000000000000000..d3cd2d97d6b8377a609dd47d466e413a0f8b6d6f 100644
+--- a//dev/null
++++ b/realtime/trip.handlers.js
+@@ -0,0 +1,119 @@
++let modelsPromise;
++
++async function loadModels() {
++  if (!modelsPromise) {
++    modelsPromise = import('../models/index.js').then((imported) => {
++      const container = imported.default ?? imported;
++      return {
++        Trip: container.Trip ?? container.models?.Trip,
++        Offer: container.Offer ?? container.models?.Offer,
++        RideRequest: container.RideRequest ?? container.models?.RideRequest,
++      };
++    });
++  }
++
++  return modelsPromise;
++}
++
++const ALLOWED_STATUSES = ['on_the_way', 'ongoing', 'completed'];
++const NEXT_STATUS = {
++  on_the_way: 'ongoing',
++  ongoing: 'completed',
++};
++
++export function registerTripHandlers(io, socket) {
++  socket.on('trip:status:update', async (payload = {}, ack) => {
++    try {
++      if (socket.user?.role !== 'driver') {
++        throw new Error('Driver role required to update trip status');
++      }
++
++      const { Trip, Offer, RideRequest } = await loadModels();
++      if (!Trip || !Offer) {
++        throw new Error('Trip models are not available');
++      }
++
++      const tripId = Number(payload.trip_id ?? payload.tripId);
++      const status = payload.status;
++
++      if (!tripId || !status) {
++        throw new Error('trip_id and status are required');
++      }
++
++      if (!ALLOWED_STATUSES.includes(status)) {
++        throw new Error('Unsupported trip status transition');
++      }
++
++      const trip = await Trip.findByPk(tripId, {
++        include: [{ model: Offer, as: 'offer' }],
++      });
++
++      if (!trip) {
++        throw new Error('Trip not found');
++      }
++
++      const offer = trip.offer ?? (typeof trip.getOffer === 'function' ? await trip.getOffer() : null);
++      if (!offer) {
++        throw new Error('Trip offer not found');
++      }
++
++      if (offer.driver_id !== socket.user.id) {
++        throw new Error('You are not allowed to update this trip');
++      }
++
++      const currentStatus = trip.status ?? trip.get?.('status');
++      if (currentStatus === status) {
++        if (typeof ack === 'function') {
++          ack({ success: true, trip: trip.toJSON ? trip.toJSON() : trip });
++        }
++        return;
++      }
++
++      if (NEXT_STATUS[currentStatus] !== status && !(currentStatus === 'on_the_way' && status === 'completed')) {
++        throw new Error('Invalid status transition');
++      }
++
++      trip.status = status;
++      if (payload.completed_at && status === 'completed') {
++        trip.completed_at = new Date(payload.completed_at);
++      }
++
++      await trip.save();
++
++      const tripJson = trip.toJSON
++        ? trip.toJSON()
++        : typeof trip.get === 'function'
++        ? { ...trip.get(), status: trip.status }
++        : { id: tripId, status: trip.status };
++
++      let rideRequest = null;
++      if (RideRequest) {
++        rideRequest = trip.ride_request_id
++          ? await RideRequest.findByPk(trip.ride_request_id)
++          : typeof trip.getRideRequest === 'function'
++          ? await trip.getRideRequest()
++          : null;
++      }
++
++      const riderId = rideRequest?.rider_id ?? offer.rider_id;
++      if (riderId) {
++        io.to(`rider:${riderId}`).emit('trip:status:broadcast', {
++          trip_id: tripJson.id ?? tripId,
++          status: trip.status,
++        });
++      }
++
++      if (typeof ack === 'function') {
++        ack({ success: true, trip: tripJson });
++      }
++    } catch (error) {
++      if (typeof ack === 'function') {
++        ack({ error: error.message });
++      } else {
++        socket.emit('error', { message: error.message });
++      }
++    }
++  });
++}
++
++export default registerTripHandlers;
+
+===================================================
+scripts/dev/socket-test.js
+diff --git a//dev/null b/scripts/dev/socket-test.js
+index 0000000000000000000000000000000000000000..1d07e1207ad0c8043d3615bdbca17d5491b07a53 100644
+--- a//dev/null
++++ b/scripts/dev/socket-test.js
+@@ -0,0 +1,49 @@
++import { io } from 'socket.io-client';
++
++const serverUrl = process.env.SOCKET_URL || 'http://localhost:3000';
++const token = process.env.SOCKET_TOKEN;
++
++if (!token) {
++  // eslint-disable-next-line no-console
++  console.error('Please provide SOCKET_TOKEN environment variable with a valid JWT');
++  process.exit(1);
++}
++
++const socket = io(serverUrl, {
++  auth: {
++    token,
++  },
++  transports: ['websocket'],
++});
++
++socket.on('connect', () => {
++  // eslint-disable-next-line no-console
++  console.log('Connected to socket server', socket.id);
++});
++
++socket.on('connect_error', (error) => {
++  // eslint-disable-next-line no-console
++  console.error('Connection error', error.message);
++});
++
++const interestingEvents = [
++  'ride:new',
++  'offer:accepted',
++  'offer:closed',
++  'trip:status:broadcast',
++  'driver:presence',
++  'driver:offline',
++];
++
++for (const event of interestingEvents) {
++  socket.on(event, (payload) => {
++    // eslint-disable-next-line no-console
++    console.log(`[${event}]`, JSON.stringify(payload));
++  });
++}
++
++setInterval(() => {
++  if (socket.connected) {
++    socket.emit('ping', Date.now());
++  }
++}, 10000);
+
+
+=================================================
+server.js
+diff --git a//dev/null b/server.js
+index 0000000000000000000000000000000000000000..69231c42194e24db438a54aa529cf6db9d3b15ab 100644
+--- a//dev/null
++++ b/server.js
+@@ -0,0 +1,23 @@
++import http from 'http';
++import app from './app.js';
++import initSocket from './realtime/socket.js';
++import { attachRideHooks } from './realtime/ride-offer.handlers.js';
++
++const port = process.env.PORT || 3000;
++
++const server = http.createServer(app);
++
++const io = initSocket({
++  server,
++  jwtSecret: process.env.JWT_SECRET || 'secret',
++});
++
++attachRideHooks();
++
++server.listen(port, () => {
++  // eslint-disable-next-line no-console
++  console.log(`Server listening on port ${port}`);
++});
++
++export { io };
++export default server;
+
+
+===========================================
+utils/geo.js
+diff --git a//dev/null b/utils/geo.js
+index 0000000000000000000000000000000000000000..26718893eec81b15e4efde5638f40a8d45e1d3e2 100644
+--- a//dev/null
++++ b/utils/geo.js
+@@ -0,0 +1,20 @@
++const EARTH_RADIUS_KM = 6371;
++
++export function haversineKm(lat1, lng1, lat2, lng2) {
++  const toRad = (value) => (value * Math.PI) / 180;
++
++  const dLat = toRad(Number(lat2) - Number(lat1));
++  const dLng = toRad(Number(lng2) - Number(lng1));
++
++  const a =
++    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
++    Math.cos(toRad(Number(lat1))) *
++      Math.cos(toRad(Number(lat2))) *
++      Math.sin(dLng / 2) * Math.sin(dLng / 2);
++
++  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
++
++  return EARTH_RADIUS_KM * c;
++}
++
++export default haversineKm;
+
+
+===================================================
