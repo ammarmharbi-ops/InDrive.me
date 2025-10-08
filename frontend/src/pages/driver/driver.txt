@@ -1,0 +1,140 @@
+import React, { useState } from "react";
+
+export default function GoOnline() {
+  const [online, setOnline] = useState(false);
+
+  return (
+    <div className="flex flex-col items-center justify-center mt-20 text-center">
+      <h2 className="text-2xl font-semibold text-dark mb-4">🧭 Go Online</h2>
+      <p className="text-gray-600 mb-6">
+        {online ? "You are now online 🚀" : "Switch online to start receiving rides."}
+      </p>
+      <button
+        onClick={() => setOnline(!online)}
+        className={`px-8 py-3 font-semibold rounded-2xl transition-all shadow-md ${
+          online
+            ? "bg-red-100 text-red-600 hover:bg-red-200"
+            : "bg-primary text-dark hover:bg-lime-300"
+        }`}
+      >
+        {online ? "Go Offline" : "Go Online"}
+      </button>
+    </div>
+  );
+}
+========
+import React, { useState } from "react";
+
+const mockRides = [
+  { id: 1, from: "Doha Corniche", to: "Souq Waqif", price: 20, eta: 15 },
+  { id: 2, from: "Villaggio Mall", to: "Lusail Marina", price: 35, eta: 25 },
+];
+
+export default function Inbox() {
+  const [rides] = useState(mockRides);
+
+  return (
+    <div className="max-w-md mx-auto mt-10 space-y-4">
+      <h2 className="text-2xl font-semibold text-center text-dark mb-6">Ride Requests</h2>
+
+      {rides.map((ride) => (
+        <div
+          key={ride.id}
+          className="bg-white rounded-2xl shadow-soft p-4 flex justify-between items-center border border-gray-100 hover:shadow-lg transition"
+        >
+          <div>
+            <p className="text-dark font-medium">
+              {ride.from} → {ride.to}
+            </p>
+            <p className="text-gray-500 text-sm">{ride.eta} min away</p>
+          </div>
+          <div className="text-right">
+            <h4 className="text-lg font-bold text-dark">${ride.price}</h4>
+            <button className="bg-primary text-dark px-4 py-1 rounded-xl font-medium text-sm hover:bg-lime-300 mt-2">
+              Make Offer
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+=======
+import React, { useState } from "react";
+
+export default function MakeOffer() {
+  const [price, setPrice] = useState("");
+  const [message, setMessage] = useState("");
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    alert(`Offer sent! Price: $${price}\nMessage: ${message}`);
+  };
+
+  return (
+    <div className="max-w-md mx-auto bg-white p-6 mt-10 rounded-2xl shadow-soft">
+      <h2 className="text-2xl font-semibold text-center text-dark mb-5">💵 Make Offer</h2>
+
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+        <input
+          type="number"
+          placeholder="Offer price ($)"
+          value={price}
+          onChange={(e) => setPrice(e.target.value)}
+          className="p-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-primary outline-none"
+        />
+        <textarea
+          placeholder="Message to rider (optional)"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          className="p-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-primary outline-none"
+        />
+        <button
+          type="submit"
+          className="mt-3 bg-primary text-dark font-semibold py-3 rounded-2xl shadow-md hover:bg-lime-300 transition"
+        >
+          Submit Offer
+        </button>
+      </form>
+    </div>
+  );
+}
+
+=================
+import React, { useState } from "react";
+
+export default function TripLiveDriver() {
+  const [status, setStatus] = useState("waiting");
+
+  const handleNext = () => {
+    if (status === "waiting") setStatus("on_the_way");
+    else if (status === "on_the_way") setStatus("ongoing");
+    else if (status === "ongoing") setStatus("completed");
+  };
+
+  return (
+    <div className="max-w-md mx-auto bg-white p-6 mt-10 rounded-2xl shadow-soft text-center">
+      <h2 className="text-xl font-semibold text-dark mb-4">🚘 Driver Trip</h2>
+      <p className="text-gray-600 mb-6">
+        {status === "waiting"
+          ? "Waiting for rider..."
+          : status === "on_the_way"
+          ? "Driving to pickup..."
+          : status === "ongoing"
+          ? "Trip in progress..."
+          : "Trip completed ✅"}
+      </p>
+
+      {status !== "completed" && (
+        <button
+          onClick={handleNext}
+          className="bg-primary text-dark px-6 py-2 rounded-2xl font-medium shadow-md hover:bg-lime-300 transition"
+        >
+          Next Step →
+        </button>
+      )}
+    </div>
+  );
+}
+

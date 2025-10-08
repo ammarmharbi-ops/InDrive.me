@@ -1,3 +1,9 @@
+// src/realtime/ride-offer.handlers.js
+// دمج أحداث M2-P1 الأصلية + إضافة:
+//  - rider:ride:subscribe
+//  - rider:offer:list (Backfill)
+// مع الحفاظ على offer:create و broadcastRideRequest و hooks
+
 import { getActiveDriversByCountry } from './presence.handlers.js';
 import { haversineKm } from '../utils/geo.js';
 import { getModels } from './models.helper.js';
@@ -56,6 +62,62 @@ function resolveGeofenceRadius(ride, country) {
 }
 
 export function registerRideOfferHandlers(io, socket) {
+  // === NEW: اشتراك الراكب بغرفة الرحلة
+  socket.on('rider:ride:subscribe', async (payload = {}, ack) => {
+    try {
+      const reply = (p) => typeof ack === 'function' && ack(p);
+      const { RideRequest } = getModels();
+      if (!RideRequest) throw new Error('Ride model unavailable');
+
+      const rideId = String(payload?.ride_id ?? payload?.rideId ?? '').trim();
+      if (!rideId) throw new Error('ride_id is required');
+
+      const ride = await RideRequest.findByPk(rideId);
+      if (!ride) throw new Error('Ride not found');
+
+      const riderId = ride.rider_id ?? ride.riderId ?? (typeof ride.get === 'function' ? ride.get('rider_id') : undefined);
+      if (String(riderId) !== String(socket.user?.id)) throw new Error('Unauthorized');
+
+      socket.join(`ride:${rideId}`);
+      reply({ ok: true });
+    } catch (error) {
+      if (typeof ack === 'function') ack({ ok: false, code: 'RIDE_SUBSCRIBE_ERROR', message: error.message });
+    }
+  });
+
+  // === NEW: Backfill عروض الرحلة للراكب
+  socket.on('rider:offer:list', async (payload = {}, ack) => {
+    try {
+      const reply = (p) => typeof ack === 'function' && ack(p);
+      const { Offer, RideRequest } = getModels();
+      if (!Offer || !RideRequest) throw new Error('Models unavailable');
+
+      const rideId = String(payload?.ride_id ?? payload?.rideId ?? '').trim();
+      const status = String(payload?.status ?? 'pending').trim();
+      if (!rideId) throw new Error('ride_id is required');
+
+      const ride = await RideRequest.findByPk(rideId);
+      if (!ride) throw new Error('Ride not found');
+
+      const riderId = ride.rider_id ?? ride.riderId ?? (typeof ride.get === 'function' ? ride.get('rider_id') : undefined);
+      if (String(riderId) !== String(socket.user?.id)) throw new Error('Unauthorized');
+
+      // ترتيب بالأحدث؛ createdAt/created_at
+      const orderField =
+        ('createdAt' in (Offer.getAttributes?.() || {})) ? 'createdAt' : 'created_at';
+
+      const offers = await Offer.findAll({
+        where: { rideRequestId: rideId, status },
+        order: [[orderField, 'DESC']]
+      });
+
+      reply({ ok: true, data: offers });
+    } catch (error) {
+      if (typeof ack === 'function') ack({ ok: false, code: 'OFFER_LIST_ERROR', message: error.message });
+    }
+  });
+
+  // === موجود مسبقًا: إنشاء عرض من السائق
   socket.on('offer:create', async (payload = {}, ack) => {
     try {
       if (socket.user?.role !== 'driver') throw new Error('Driver role required to create offers');
@@ -63,7 +125,7 @@ export function registerRideOfferHandlers(io, socket) {
       const { Offer, RideRequest } = getModels();
       if (!Offer || !RideRequest) throw new Error('Ride/Offer models are not available');
 
-      const rideRequestId = String(payload.ride_request_id ?? payload.rideRequestId ?? payload.rideId ?? '');
+      const rideRequestId = String(payload.ride_request_id ?? payload.rideRequestId ?? payload.rideId ?? '').trim();
       if (!rideRequestId) throw new Error('ride_request_id is required');
 
       const ride = await RideRequest.findByPk(rideRequestId);
@@ -72,41 +134,40 @@ export function registerRideOfferHandlers(io, socket) {
       const status = ride.get?.('status') ?? ride.status;
       if (status && status !== 'open') throw new Error('Ride request is not open for offers');
 
-      const expiresAt = ride.get?.('expires_at') ?? ride.expires_at;
+      const expiresAt = ride.get?.('expires_at') ?? ride.expires_at ?? ride.expiresAt;
       if (expiresAt && new Date(expiresAt) < new Date()) throw new Error('Ride request has expired');
 
-      // توحيد السعر + الحقول الإلزامية للموديل
+      // السعر
       const price = Number(payload.price ?? payload.amount);
       if (!Number.isFinite(price)) throw new Error('price/amount is required and must be a number');
 
-      // مرّر كلا التسميتين ليتوافق مع أي تعريف موديل
-      const offerAttrs = {
-        // إلزاميات موديلك الحالي (camelCase):
-        rideRequestId: rideRequestId,
-        driverId: String(socket.user.id),
+      const driverId = String(socket.user.id);
+
+      // منع تكرار عرض لنفس السائق
+      const duplicate = await Offer.findOne({ where: { rideRequestId, driverId } });
+      if (duplicate) throw new Error('DUPLICATE_OFFER');
+
+      const offer = await Offer.create({
+        // camelCase الأساسية
+        rideRequestId,
+        driverId,
         price,
-        // توافق خلفي (snake_case) لو كان الموديل عند البعض بهذه الأسماء:
-        ride_request_id: rideRequestId,
-        driver_id: String(socket.user.id),
-        amount: price,
-        // باقي الحقول
-        notes: payload.notes ?? payload.message ?? null,
         status: 'pending',
-      };
+        // توافق snake_case إن كان الموديل يعرفها
+        ride_request_id: rideRequestId,
+        driver_id: driverId,
+        amount: price,
+        notes: payload.notes ?? payload.message ?? null
+      });
 
-      const offer = await Offer.create(offerAttrs);
-      const o = offer.toJSON ? offer.toJSON() : { ...offerAttrs, id: offer.id };
+      const o = offer.toJSON ? offer.toJSON() : { ...offer, id: offer.id };
 
+      // بث للراكب
       const riderId =
-        ride.get?.('rider_id') ??
-        ride.get?.('riderId') ??
-        ride.rider_id ??
-        ride.riderId;
-
+        ride.get?.('rider_id') ?? ride.get?.('riderId') ?? ride.rider_id ?? ride.riderId;
       if (riderId) io.to(`rider:${String(riderId)}`).emit('offer:new', o);
 
       socket.join(`ride:${rideRequestId}`);
-
       if (typeof ack === 'function') ack({ success: true, offer: o });
     } catch (error) {
       if (typeof ack === 'function') ack({ error: error.message });
@@ -162,6 +223,7 @@ export async function broadcastRideRequest(rideInstance) {
   }
 }
 
+// Hooks: تبليغ offer:accepted / offer:closed كما في M2-P1
 async function emitOfferAccepted(offerInstance) {
   if (!ioRef || !offerInstance) return;
 
@@ -187,7 +249,6 @@ async function emitOfferAccepted(offerInstance) {
   const countryRoom =
     rideJson?.country_id ?? rideJson?.countryId ? `country:${String(rideJson.country_id ?? rideJson.countryId)}` : null;
 
-  // أبلغ السائق الفائز
   if (driverRoom) {
     ioRef.to(driverRoom).emit('offer:accepted', {
       offer_id: offer.id,
@@ -196,7 +257,6 @@ async function emitOfferAccepted(offerInstance) {
     });
   }
 
-  // أبلغ الراكب أيضاً
   if (riderRoom) {
     ioRef.to(riderRoom).emit('offer:accepted', {
       offer_id: offer.id,
@@ -205,7 +265,6 @@ async function emitOfferAccepted(offerInstance) {
     });
   }
 
-  // أغلق المزاد في غرفة الرحلة – باستثناء السائق الفائز
   if (rideRoom) {
     const emitter = driverRoom ? ioRef.to(rideRoom).except(driverRoom) : ioRef.to(rideRoom);
     emitter.emit('offer:closed', {
@@ -215,7 +274,6 @@ async function emitOfferAccepted(offerInstance) {
     });
   }
 
-  // إشعار عام اختياري على مستوى الدولة – مع استثناء السائق الفائز أيضاً
   if (countryRoom) {
     const emitter = driverRoom ? ioRef.to(countryRoom).except(driverRoom) : ioRef.to(countryRoom);
     emitter.emit('offer:closed', {

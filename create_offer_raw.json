@@ -1,0 +1,10 @@
+{
+  "id": "614e3093-ff25-4205-8ad8-fcfd544f7a57",
+  "rideRequestId": "0d8422f1-38ba-4f1d-b634-440d053adac4",
+  "driverId": "dcb157dc-7ae2-4ea5-95e4-04627f7b7230",
+  "price": 22,
+  "message": "I can arrive in 6 min",
+  "status": "pending",
+  "updatedAt": "2025-10-07T12:43:59.707Z",
+  "createdAt": "2025-10-07T12:43:59.707Z"
+}

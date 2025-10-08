@@ -1,3 +1,6 @@
+// src/routes/index.js
+// إبقاء كل شيء كما هو + إضافة تركيب routes.rides.offers
+
 import { Router } from 'express';
 
 // الأساسيات
@@ -8,6 +11,9 @@ import profileRoutes from './profile.routes.js';
 // الإضافات (M1-P6)
 import rideRoutes from './ride.routes.js';
 import offerRoutes from './offer.routes.js';
+
+// 🔹 جديد: ربط مسار عروض الرحلة (Backfill)
+import ridesOffersRoutes from './rides.offers.routes.js';
 
 // لوحة الإدارة (Admin API)
 import adminRoutes from './admin.routes.js';
@@ -25,25 +31,23 @@ router.use('/profiles', profileRoutes);
 router.use('/rides', rideRoutes);
 router.use('/offers', offerRoutes);
 
+// 🔹 Mount جديد: يجعل GET /rides/:id/offers متاحًا
+router.use('/rides', ridesOffersRoutes);
+
 // ✅ Aliases مريحة وواضحة
-// 1) وفر مسارًا صريحًا لإنشاء/استعراض طلبات الرحلات
 router.use('/ride-requests', rideRoutes);
 
-// 2) دعم المسارات “القديمة/المكتشفة” عبر تحويلات 307 (تحافظ على نفس الـ method/body)
-
-// POST /api/v1/  →  POST /api/v1/ride-requests
+// تحويلات 307 (كما كانت عندك)
 router.post('/', (req, res) => {
   res.redirect(307, `${req.baseUrl}/ride-requests`);
 });
 
-// GET /api/v1/open?lat=&lng=  →  GET /api/v1/ride-requests/open?lat=&lng=
 router.get('/open', (req, res) => {
   const qs = new URLSearchParams(req.query).toString();
   const target = `${req.baseUrl}/ride-requests/open${qs ? `?${qs}` : ''}`;
   res.redirect(307, target);
 });
 
-// POST /api/v1/:id/accept  →  POST /api/v1/offers/:id/accept
 router.post('/:id/accept', (req, res) => {
   const id = encodeURIComponent(req.params.id);
   res.redirect(307, `${req.baseUrl}/offers/${id}/accept`);

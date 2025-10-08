@@ -1,0 +1,17 @@
+{
+  "id": "0d8422f1-38ba-4f1d-b634-440d053adac4",
+  "fromText": "Corniche Doha",
+  "toText": "Souq Waqif",
+  "fromLat": 25.286,
+  "fromLng": 51.532,
+  "toLat": 25.301,
+  "toLng": 51.515,
+  "estimatedMinutes": 18,
+  "proposedPrice": 20,
+  "status": "open",
+  "expiresAt": "2025-10-07T12:53:39.095Z",
+  "riderId": "48c33e29-3d20-422e-904e-2053788a1c49",
+  "countryId": "98fa60cd-a34c-41c3-8292-4316d1bdb723",
+  "updatedAt": "2025-10-07T12:43:39.096Z",
+  "createdAt": "2025-10-07T12:43:39.096Z"
+}

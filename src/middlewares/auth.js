@@ -1,3 +1,6 @@
+// src/middlewares/auth.js
+// نفس ملفك المرفوع لكنه داخل مجلد middlewares كما تتوقع بقية المسارات
+
 import jwt from 'jsonwebtoken';
 
 function httpError(status, message) {
